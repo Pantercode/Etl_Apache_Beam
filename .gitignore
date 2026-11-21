@@ -1,0 +1,25 @@
+# dados e artefatos de execução
+data/
+logs/
+*.duckdb
+*.duckdb.wal
+
+# segredos
+.env
+*.tfvars
+!*.tfvars.example
+terraform/**/.terraform/
+terraform/**/*.tfstate*
+terraform/**/.terraform.lock.hcl
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# editor
+.vscode/
+.idea/

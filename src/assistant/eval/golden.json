@@ -1,0 +1,127 @@
+[
+  {
+    "id": "D01", "category": "dados",
+    "question": "Quantos eventos do GitHub foram carregados na gold no total?",
+    "truth_sql": "SELECT count(*) FROM gold.fact_event", "match": "number"
+  },
+  {
+    "id": "D02", "category": "dados",
+    "question": "Quantos eventos aconteceram às 15h UTC de 15/01/2024?",
+    "truth_sql": "SELECT total_events FROM diamond.platform_hourly_kpi WHERE date_key = 20240115 AND hour_of_day = 15", "match": "number"
+  },
+  {
+    "id": "D03", "category": "dados",
+    "question": "Qual foi o tipo de evento mais frequente em todo o período carregado?",
+    "truth_sql": "SELECT t.event_type FROM gold.fact_event f JOIN gold.dim_event_type t USING (event_type_key) GROUP BY 1 ORDER BY count(*) DESC LIMIT 1", "match": "text"
+  },
+  {
+    "id": "D04", "category": "dados",
+    "question": "Quantos pull requests foram mergeados às 16h de 15/01/2024?",
+    "truth_sql": "SELECT prs_merged FROM diamond.platform_hourly_kpi WHERE date_key = 20240115 AND hour_of_day = 16", "match": "number"
+  },
+  {
+    "id": "D05", "category": "dados",
+    "question": "Qual repositório ficou em primeiro lugar no ranking de engajamento de 15/01/2024?",
+    "truth_sql": "SELECT repo_name FROM diamond.repo_daily_scorecard WHERE date_key = 20240115 AND rank_in_day = 1", "match": "text"
+  },
+  {
+    "id": "D06", "category": "dados",
+    "question": "Qual a participação de bots nos eventos às 17h de 15/01/2024, em porcentagem?",
+    "truth_sql": "SELECT bot_event_share FROM diamond.platform_hourly_kpi WHERE date_key = 20240115 AND hour_of_day = 17", "match": "ratio"
+  },
+  {
+    "id": "D07", "category": "dados",
+    "question": "Quantos contribuidores estão no segmento core?",
+    "truth_sql": "SELECT count(*) FROM diamond.contributor_profile WHERE contributor_segment = 'core'", "match": "number"
+  },
+  {
+    "id": "D08", "category": "dados",
+    "question": "Qual linguagem teve mais pull requests abertos no período, desconsiderando repositórios sem metadado ou sem linguagem detectada?",
+    "truth_sql": "SELECT language FROM diamond.language_hourly_trend WHERE language NOT IN ('sem_metadado','nao_detectada') GROUP BY 1 ORDER BY sum(prs_opened) DESC LIMIT 1", "match": "text"
+  },
+  {
+    "id": "D09", "category": "dados",
+    "question": "Quantos repositórios tiveram mais de uma versão na dimensão SCD2 dim_repo?",
+    "truth_sql": "SELECT count(*) FROM (SELECT repo_id FROM gold.dim_repo WHERE repo_sk <> -1 GROUP BY 1 HAVING count(*) > 1)", "match": "number"
+  },
+  {
+    "id": "D10", "category": "dados",
+    "question": "Quantas linhas foram rejeitadas pela camada bronze em todos os lotes?",
+    "truth_sql": "SELECT sum(bronze_rejected) FROM etl.batch", "match": "number"
+  },
+  {
+    "id": "D11", "category": "dados",
+    "question": "Quantos commits foram enviados (pushed) às 15h de 15/01/2024?",
+    "truth_sql": "SELECT commits_pushed FROM diamond.platform_hourly_kpi WHERE date_key = 20240115 AND hour_of_day = 15", "match": "number"
+  },
+  {
+    "id": "D12", "category": "dados",
+    "question": "Quantos repositórios novos foram criados em todo o período carregado?",
+    "truth_sql": "SELECT sum(new_repositories) FROM diamond.platform_hourly_kpi", "match": "number"
+  },
+  {
+    "id": "D13", "category": "dados",
+    "question": "Todos os checks de qualidade com severidade error passaram no último resultado de cada lote? Quantos falharam?",
+    "truth_sql": "SELECT count(*) FROM (SELECT * FROM etl.dq_result QUALIFY row_number() OVER (PARTITION BY batch_id, layer, check_name ORDER BY result_id DESC) = 1) WHERE severity = 'error' AND NOT passed", "match": "number"
+  },
+  {
+    "id": "P01", "category": "projeto",
+    "question": "Qual engine processa cada camada do medalhão neste projeto?",
+    "reference": "Landing com requests; bronze com Apache Beam; silver com PySpark; gold e diamond no DuckDB, orquestrado pelo Airflow.",
+    "expected_sources": ["README.md", "dags/gharchive_medallion.py", "docs/arquitetura.md"]
+  },
+  {
+    "id": "P02", "category": "projeto",
+    "question": "Como a dim_repo evita criar versões falsas quando o lote só traz o nome do repositório?",
+    "reference": "Só PullRequestEvent e ForkEvent trazem os atributos completos; em observações sem metadado os atributos são herdados da última observação anterior com metadado (last_value IGNORE NULLS), então PushEvent não apaga a linguagem.",
+    "expected_sources": ["sql/procedures/gold/sp_scd2_dim_repo.sql", "docs/modelo_de_dados.md"]
+  },
+  {
+    "id": "P03", "category": "projeto",
+    "question": "Se uma hora de novembro não rodou e as seguintes já rodaram, o que acontece quando ela é carregada depois?",
+    "reference": "A hora faltante é detectada como lacuna (gaps) e processada sozinha pelo backfill. O SCD2 remonta a linha do tempo das entidades afetadas a partir das observações, mantém as chaves existentes e re-aponta fatos posteriores; nenhuma outra hora é reprocessada e o resultado é igual ao de uma carga em ordem.",
+    "expected_sources": ["sql/procedures/gold/sp_scd2_dim_actor.sql", "dags/gharchive_gap_backfill.py", "docs/operacao.md"]
+  },
+  {
+    "id": "P04", "category": "projeto",
+    "question": "O que impede que um reprocessamento com menos linhas sobrescreva dados corretos?",
+    "reference": "Bronze e silver gravam em staging e só promovem se a contagem nova não for menor que a do manifesto publicado (guard.check_not_shrinking, IncompleteBatchError). Na gold, o check silver/05_nao_encolhe_em_relacao_a_gold bloqueia a carga. O dado anterior é preservado.",
+    "expected_sources": ["src/gharchive/guard.py", "sql/quality/silver/05_nao_encolhe_em_relacao_a_gold.sql", "docs/operacao.md"]
+  },
+  {
+    "id": "P05", "category": "projeto",
+    "question": "Por que existe o pool duckdb_writer no Airflow?",
+    "reference": "O arquivo DuckDB aceita um único processo escritor por vez; o pool com 1 slot serializa todas as tasks que escrevem no warehouse.",
+    "expected_sources": ["dags/gharchive_medallion.py", "docker-compose.yml"]
+  },
+  {
+    "id": "P06", "category": "projeto",
+    "question": "Como é calculado o engagement_score do scorecard diário de repositórios?",
+    "reference": "ln(1+commits) + 2*PRs abertos + 4*PRs mergeados + 1,5*issues abertas + 3*estrelas + 3,5*forks + 2,5*contribuidores humanos (macro diamond.fn_engagement_score).",
+    "expected_sources": ["sql/macros/macros.sql", "sql/procedures/diamond/sp_build_repo_daily_scorecard.sql"]
+  },
+  {
+    "id": "P07", "category": "projeto",
+    "question": "O que acontece com uma linha inválida do arquivo do GH Archive na bronze?",
+    "reference": "Ela não é descartada: vai para a dead-letter em data/bronze/_rejected em JSONL com o motivo (json inválido, campos obrigatórios ausentes, id não numérico), e o contador rejected entra no manifesto e em etl.batch.",
+    "expected_sources": ["src/gharchive/bronze/parsing.py", "src/gharchive/bronze/beam_pipeline.py"]
+  },
+  {
+    "id": "P08", "category": "projeto",
+    "question": "Onde fica guardada a chave da API do Gemini na infraestrutura de nuvem?",
+    "reference": "No Google Secret Manager, provisionado pelo Terraform; localmente no arquivo .env que não vai para o git.",
+    "expected_sources": ["terraform/modules/secrets/main.tf", "docs/infraestrutura.md"]
+  },
+  {
+    "id": "P09", "category": "projeto",
+    "question": "Quais etapas a esteira de CI executa em um pull request?",
+    "reference": "Lint com ruff, testes com pytest, validação de import das DAGs do Airflow, build da imagem Docker e terraform fmt/validate/plan.",
+    "expected_sources": [".github/workflows/ci.yml"]
+  },
+  {
+    "id": "P10", "category": "projeto",
+    "question": "Como o e-mail dos autores de commits é tratado na silver?",
+    "reference": "É pseudonimizado com sha256 do e-mail normalizado (lower/trim) na coluna author_email_sha256, por LGPD.",
+    "expected_sources": ["src/gharchive/silver/spark_job.py", "src/gharchive/catalog.py"]
+  }
+]

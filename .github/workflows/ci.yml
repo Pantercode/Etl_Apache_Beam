@@ -1,0 +1,85 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ruff
+      - run: ruff check src dags scripts tests
+      - run: ruff format --check src dags scripts tests
+
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements/*.txt
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - run: pip install -r requirements/dev.txt
+      - name: pytest (unitários + procedures SQL contra DuckDB)
+        run: pytest -q
+        env:
+          PYTHONPATH: src
+
+  image-and-dags:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: build da imagem
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          tags: gharchive-platform:ci
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: DAGs importam sem erro no Airflow da imagem
+        run: |
+          docker run --rm -v "$PWD:/opt/project" -v "$PWD/dags:/opt/airflow/dags" \
+            -e AIRFLOW__CORE__LOAD_EXAMPLES=false \
+            gharchive-platform:ci bash -c '
+              airflow db migrate > /dev/null &&
+              airflow dags list-import-errors --output json | tee /tmp/errors.json &&
+              test "$(cat /tmp/errors.json)" = "[]" &&
+              airflow dags list --output table'
+      - name: pipeline de ponta a ponta numa amostra
+        run: |
+          docker run --rm -v "$PWD:/opt/project" --entrypoint bash gharchive-platform:ci -c '
+            cd /opt/project &&
+            $ETL_PYTHON tests/fixtures/make_sample.py data/landing/gharchive/dt=2024-01-15/hour=15 &&
+            $ETL_PYTHON -m gharchive run --hour 2024-01-15-15'
+
+  terraform:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: terraform/envs/dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+      - run: terraform fmt -check -recursive ../..
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate

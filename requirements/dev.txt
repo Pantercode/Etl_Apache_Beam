@@ -1,0 +1,4 @@
+-r etl.txt
+-r assistant.txt
+pytest>=8,<10
+ruff>=0.8

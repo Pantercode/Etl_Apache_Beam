@@ -1,0 +1,6 @@
+# Dependências do pipeline (venv isolado em /opt/etl-venv dentro da imagem).
+# Ficam fora do ambiente do Airflow para não brigar com as constraints dele.
+apache-beam==2.78.0
+pyspark==4.3.0
+duckdb==2.0.1
+requests>=2.32,<3

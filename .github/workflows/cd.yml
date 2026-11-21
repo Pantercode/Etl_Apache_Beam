@@ -1,0 +1,112 @@
+name: cd
+
+# Deploy só depois do CI verde na main. Autenticação no GCP por Workload
+# Identity Federation: nenhuma chave de service account fica guardada no GitHub.
+#
+# Variables do repositório (Settings > Variables), saídas do `terraform output github_actions`:
+#   GCP_PROJECT_ID, GCP_WORKLOAD_IDENTITY_PROVIDER, GCP_DEPLOYER_SERVICE_ACCOUNT,
+#   GCP_IMAGE_REPOSITORY, TF_STATE_BUCKET, BUCKET_PREFIX
+# Secret do repositório:
+#   GEMINI_API_KEY (usado só no gate de qualidade do RAG)
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  terraform:
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    environment: dev
+    defaults:
+      run:
+        working-directory: terraform/envs/dev
+    env:
+      TF_VAR_project_id: ${{ vars.GCP_PROJECT_ID }}
+      TF_VAR_bucket_prefix: ${{ vars.BUCKET_PREFIX }}
+      TF_VAR_github_repository: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOYER_SERVICE_ACCOUNT }}
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+      - run: terraform init -input=false -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+      - run: terraform plan -input=false -out=tfplan
+      # O environment "dev" pode exigir aprovação manual em Settings > Environments.
+      - run: terraform apply -input=false tfplan
+
+  image:
+    needs: terraform
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        id: auth
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOYER_SERVICE_ACCOUNT }}
+          token_format: access_token
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ vars.GCP_IMAGE_REPOSITORY }}
+          username: oauth2accesstoken
+          password: ${{ steps.auth.outputs.access_token }}
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          push: true
+          tags: |
+            ${{ vars.GCP_IMAGE_REPOSITORY }}/platform:${{ github.sha }}
+            ${{ vars.GCP_IMAGE_REPOSITORY }}/platform:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  rag-quality-gate:
+    # Roda o pipeline numa hora real, indexa e avalia o assistente. Abaixo de
+    # 80% de acurácia o job falha e o deploy fica marcado como reprovado.
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        id: auth
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOYER_SERVICE_ACCOUNT }}
+          token_format: access_token
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ vars.GCP_IMAGE_REPOSITORY }}
+          username: oauth2accesstoken
+          password: ${{ steps.auth.outputs.access_token }}
+      - name: pipeline + índice + avaliação
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          docker run --rm -e GEMINI_API_KEY -e RAG_MIN_ACCURACY=80 -v "$PWD:/opt/project" \
+            --entrypoint bash ${{ vars.GCP_IMAGE_REPOSITORY }}/platform:${{ github.sha }} -c '
+              cd /opt/project &&
+              for h in 2024-01-15-15 2024-01-15-16 2024-01-15-17; do $ETL_PYTHON -m gharchive run --hour $h || exit 1; done &&
+              $ETL_PYTHON -m assistant index &&
+              $ETL_PYTHON -m assistant eval'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: validacao-rag
+          path: |
+            docs/validacao_rag.md
+            data/assistant/eval_report.json

@@ -1,0 +1,5 @@
+project_id        = "meu-projeto-gcp"
+environment       = "dev"
+region            = "us-central1"
+bucket_prefix     = "minha-empresa-gharchive"
+github_repository = "minha-org/Etl_Apache_Beam"
